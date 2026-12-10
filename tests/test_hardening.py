@@ -128,7 +128,8 @@ def test_reset_requests_answer_the_same_for_known_and_unknown_addresses(make_app
 def test_the_package_never_prints_or_logs():
     for source in PACKAGE.glob("*.py"):
         text = source.read_text()
-        assert not re.search(r"\bprint\(|import logging|getLogger|sys\.std(out|err)", text), source.name
+        pattern = r"\bprint\(|import logging|getLogger|sys\.std(out|err)"
+        assert not re.search(pattern, text), source.name
 
 
 def test_password_changes_store_only_scrypt_hashes(client, outbox, engine):

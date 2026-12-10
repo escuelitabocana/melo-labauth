@@ -149,3 +149,8 @@ def test_sign_up_verify_log_in_out_reset_and_change_in_chromium(base_url, page):
     expect(result).to_have_text("Logged in as ada@example.com")
     other.reload()
     expect(other.get_by_role("status")).to_have_text("You are not logged in.")
+
+    for _ in range(10):  # the email's login limit is 10 per 15 minutes; this pushes past it
+        log_in("not my password", other)
+    expect(other.get_by_role("status")).to_have_text("Error: rate_limited")
+    other.screenshot(path=SCREENSHOTS / "14-login-rate-limited.png", full_page=True)
