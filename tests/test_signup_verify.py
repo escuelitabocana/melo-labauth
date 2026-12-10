@@ -69,9 +69,13 @@ def test_post_endpoints_require_a_json_body(client):
         assert client.post(path, json=["a"]).status_code == 400
 
 
-def test_verify_url_needs_a_placeholder(engine):
+@pytest.mark.parametrize("verify_url, reset_url", [
+    ("https://app.test/verify", "https://app.test/reset?token={token}"),
+    ("https://app.test/verify?token={token}", "https://app.test/reset"),
+])
+def test_link_urls_need_a_placeholder(engine, verify_url, reset_url):
     with pytest.raises(ValueError):
-        create_blueprint(engine, print, "https://app.test/verify")
+        create_blueprint(engine, print, verify_url, reset_url)
 
 
 def test_unverified_users_cannot_log_in(client, outbox):
