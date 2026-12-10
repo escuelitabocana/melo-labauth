@@ -1,6 +1,9 @@
 """The JSON blueprint: sign-up, email verification, login, logout, current-user lookup,
 password reset by emailed link, password change and logging out other devices.
 
+Login and reset requests are rate-limited by email and by client IP, in the database. Sign-up and
+reset requests answer the same whether or not the address has an account.
+
 Nothing here logs: passwords, tokens, links and addresses must never reach a log.
 """
 import hashlib
@@ -11,11 +14,11 @@ from functools import cache
 from urllib.parse import urlsplit
 
 from flask import Blueprint, abort, jsonify, make_response, request
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from .models import email_tokens, sessions, users
+from .models import email_tokens, rate_limit_hits, sessions, users
 
 SESSION_COOKIE = "labauth_session"
 CSRF_HEADER = "X-CSRF-Token"
@@ -26,6 +29,13 @@ RESET_LIFETIME = timedelta(hours=1)
 MIN_PASSWORD_LENGTH = 10
 MAX_PASSWORD_LENGTH = 1024
 LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
+# (action, dimension) -> (most requests, per window). Override any of them in create_blueprint.
+DEFAULT_RATE_LIMITS = {
+    ("login", "email"): (10, timedelta(minutes=15)),
+    ("login", "ip"): (50, timedelta(minutes=15)),
+    ("reset", "email"): (5, timedelta(hours=1)),
+    ("reset", "ip"): (20, timedelta(hours=1)),
+}
 
 
 def _now():
@@ -95,17 +105,21 @@ def _consume_token(conn, token, purpose, now):
 
 
 def create_blueprint(engine, send_email, verify_url, reset_url, *,
-                     insecure_localhost_cookies=False, name="labauth"):
+                     insecure_localhost_cookies=False, rate_limits=None, name="labauth"):
     """Build the blueprint.
 
     `send_email(to, subject, text)` is the host's delivery function. `verify_url` and
     `reset_url` are the pages that receive the emailed links, each with a `{token}`
     placeholder. `insecure_localhost_cookies` drops the Secure cookie flag only for requests
-    addressed to localhost (local demo only).
+    addressed to localhost (local demo only). `rate_limits` overrides entries of
+    `DEFAULT_RATE_LIMITS`.
     """
     for url in (verify_url, reset_url):
         if "{token}" not in url:
             raise ValueError("verify_url and reset_url need a {token} placeholder")
+    limits = {**DEFAULT_RATE_LIMITS, **(rate_limits or {})}
+    if set(limits) != set(DEFAULT_RATE_LIMITS):
+        raise ValueError("unknown rate limit: " + repr(set(limits) - set(DEFAULT_RATE_LIMITS)))
     bp = Blueprint(name, __name__)
 
     def cookie_secure():
@@ -145,6 +159,27 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
         conn.execute(delete(sessions).where(sessions.c.user_id == row.user_id,
                                             sessions.c.id != row.id))
 
+    def rate_limited(action, email):
+        """Count this request against its email and IP; True if either is over its limit.
+
+        Every request counts, allowed or not, in its own committed transaction.
+        """
+        now, over = _now(), False
+        with engine.begin() as conn:
+            for dimension, value in (("email", email), ("ip", request.remote_addr or "")):
+                if dimension == "email" and not value:
+                    continue
+                most, window = limits[action, dimension]
+                key = _hash(f"{action}:{dimension}:{value}")
+                conn.execute(delete(rate_limit_hits).where(
+                    rate_limit_hits.c.key_hash == key, rate_limit_hits.c.created_at <= now - window,
+                ))
+                conn.execute(insert(rate_limit_hits).values(key_hash=key, created_at=now))
+                hits = conn.execute(select(func.count()).where(
+                    rate_limit_hits.c.key_hash == key)).scalar_one()
+                over = over or hits > most
+        return over
+
     def user_payload(row, token):
         return {"user": {"id": row.user_id, "email": row.email}, "csrf_token": _csrf_token(token)}
 
@@ -156,19 +191,30 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
             return _error("invalid_email", 400)
         if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
             return _error("password_length", 400)
-        now = _now()
+        now, password_hash = _now(), _hash_password(password)  # hashed either way: same work
         try:
             with engine.begin() as conn:
-                user_id = conn.execute(insert(users).values(
-                    email=email, password_hash=_hash_password(password), created_at=now,
-                )).inserted_primary_key[0]
-                token = _issue_token(conn, user_id, "verify", VERIFY_LIFETIME, now)
-                # Inside the transaction: if delivery fails, the sign-up rolls back.
-                send_email(email, "Verify your email address",
-                           "Open this link within 24 hours to verify your email address:\n\n"
-                           + verify_url.format(token=token) + "\n")
+                user = conn.execute(select(users).where(users.c.email == email)).first()
+                if user is None:
+                    user_id = conn.execute(insert(users).values(
+                        email=email, password_hash=password_hash, created_at=now,
+                    )).inserted_primary_key[0]
+                elif user.email_verified_at is None:
+                    user_id = user.id  # a new link; the stored password stays
+                else:
+                    # Only the owner's inbox learns the account exists; the response does not.
+                    send_email(email, "You already have an account",
+                               "Someone tried to sign up with this address, which already has "
+                               "an account. Log in, or reset your password if you forgot it.\n")
+                    user_id = None
+                if user_id is not None:
+                    token = _issue_token(conn, user_id, "verify", VERIFY_LIFETIME, now)
+                    # Inside the transaction: if delivery fails, the sign-up rolls back.
+                    send_email(email, "Verify your email address",
+                               "Open this link within 24 hours to verify your email address:\n\n"
+                               + verify_url.format(token=token) + "\n")
         except IntegrityError:
-            return _error("email_taken", 409)
+            pass  # a concurrent sign-up for the same address won; answer the same
         return jsonify(status="verification_sent"), 201
 
     @bp.post("/verify")
@@ -188,6 +234,8 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
         email = _email(_json_body())
         if not email:
             return _error("invalid_email", 400)
+        if rate_limited("reset", email):
+            return _error("rate_limited", 429)
         with engine.begin() as conn:
             user = conn.execute(select(users.c.id).where(users.c.email == email)).first()
             if user is not None:
@@ -227,6 +275,8 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
     def login():
         data = _json_body()
         email, password = _email(data), _text(data, "password")
+        if rate_limited("login", email):
+            return _error("rate_limited", 429)
         with engine.begin() as conn:
             user = conn.execute(select(users).where(users.c.email == email)).first()
             if user is None:

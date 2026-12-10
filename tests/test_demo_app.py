@@ -1,5 +1,6 @@
 import re
 
+import pytest
 from sqlalchemy import create_engine
 
 from demo.app import PAGES, create_app, print_email
@@ -40,3 +41,9 @@ def test_the_demo_serves_its_pages_and_runs_the_flow_over_http_on_localhost(tmp_
 def test_the_demo_prints_emails_to_the_terminal(capsys):
     print_email("ada@example.com", "Verify", "http://localhost/verify?token=abc\n")
     assert "token=abc" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("base_url", ["https://app.example", "http://localhost.example.com"])
+def test_the_demo_refuses_to_run_anywhere_but_localhost(tmp_path, base_url):
+    with pytest.raises(ValueError):
+        create_app(create_engine(f"sqlite:///{tmp_path / 'demo.sqlite3'}"), print_email, base_url)

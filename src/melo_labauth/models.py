@@ -25,7 +25,7 @@ sessions = Table(
     Column("expires_at", DateTime, nullable=False),
 )
 
-# Single-use emailed links (purpose "verify" now; "reset" later). Only hashes are stored.
+# Single-use emailed links (purpose "verify" or "reset"). Only hashes are stored.
 email_tokens = Table(
     "labauth_email_tokens",
     metadata,
@@ -37,4 +37,14 @@ email_tokens = Table(
     Column("created_at", DateTime, nullable=False),
     Column("expires_at", DateTime, nullable=False),
     Column("used_at", DateTime),
+)
+
+# One row per rate-limited request (login, reset request), keyed by a hash of the email or the
+# client IP, so limits hold across restarts and across instances sharing the database.
+rate_limit_hits = Table(
+    "labauth_rate_limit_hits",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("key_hash", String(64), nullable=False, index=True),
+    Column("created_at", DateTime, nullable=False),
 )

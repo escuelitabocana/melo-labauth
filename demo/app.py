@@ -4,6 +4,7 @@ Emails are printed to the terminal here, and only here.
 """
 import os
 import sys
+from urllib.parse import urlsplit
 
 from flask import Flask
 from sqlalchemy import create_engine
@@ -19,6 +20,8 @@ def print_email(to, subject, text):
 
 
 def create_app(engine, send_email, base_url):
+    if urlsplit(base_url).hostname not in {"localhost", "127.0.0.1"}:
+        raise ValueError("the demo prints emails and serves plain HTTP: localhost only")
     metadata.create_all(engine)  # a host app would run its own migration instead
     app = Flask(__name__)
     app.register_blueprint(create_blueprint(
