@@ -33,7 +33,8 @@ app.register_blueprint(
   `labauth_sessions`, `labauth_email_tokens` and `labauth_rate_limit_hits`. labauth never
   creates or alters tables: create them in your own migration (with Alembic, include `metadata`
   in `target_metadata` and autogenerate), and add a migration when a release changes them
-  (v0.2.0 adds `labauth_rate_limit_hits`).
+  (v0.2.0 adds `labauth_rate_limit_hits` and the nullable column
+  `labauth_email_tokens.password_hash`).
 - `send_email(to, subject, text)` is your mail delivery (SMTP, an API, a queue). It runs inside
   the database transaction: if it raises, the sign-up or reset link is rolled back and the client
   gets a 500. Keep it quick (queue slow delivery) so response times don't differ between known
@@ -67,7 +68,7 @@ POST bodies must be JSON (`Content-Type: application/json`). Errors are `{"error
 
 | Request | Success | Refusals |
 | --- | --- | --- |
-| `POST /signup {email, password}` | 201 (same answer either way): a new or unverified address gets a verification link; a verified one gets a notice that it already has an account. An existing password never changes | 400 `invalid_email`, `password_length` (10–1024 chars) |
+| `POST /signup {email, password}` | 201 (same answer either way): a new or unverified address gets a verification link; a verified one gets a notice that it already has an account. A verified account's password never changes; verifying sets the password sent with that link's sign-up, and kills the address's other verify links | 400 `invalid_email`, `password_length` (10–1024 chars) |
 | `POST /verify {token}` | 200 | 400 `invalid_or_expired_token` (unknown, used, or older than 24 hours) |
 | `POST /login {email, password}` | 200 `{user, csrf_token}`, sets the session cookie | 401 `invalid_credentials`; 403 `email_not_verified`; 429 `rate_limited` |
 | `POST /reset-request {email}` | 202, emails a reset link if the account exists (same answer either way) | 400 `invalid_email`; 429 `rate_limited` |

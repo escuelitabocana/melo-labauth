@@ -57,11 +57,28 @@ def test_sign_up_of_a_taken_email_keeps_the_account_and_tells_only_its_inbox(cli
     assert log_in(client, password="an attacker's password").status_code == 401
 
 
-def test_signing_up_again_before_verifying_sends_a_new_link_but_keeps_the_password(
-        client, outbox):
-    sign_up(client, outbox, verify=False)
-    sign_up(client, outbox, email="ADA@example.com", password="another password", verify=False)
+def test_signing_up_again_before_verifying_sends_a_link_that_sets_the_new_password(
+        client, outbox, engine):
+    # An attacker pre-registers the victim's address; the victim signs up and verifies.
+    sign_up(client, outbox, password="an attacker's password", verify=False)
+    attackers_link = link_token(outbox)
+    sign_up(client, outbox, email="ADA@example.com", verify=False)
     assert client.post("/auth/verify", json={"token": link_token(outbox)}).status_code == 200
+    assert log_in(client, password="an attacker's password").status_code == 401
+    assert log_in(client).status_code == 200
+    # The earlier sign-up's link is dead and cannot swap the password back.
+    response = client.post("/auth/verify", json={"token": attackers_link})
+    assert response.status_code == 400 and response.json == {"error": "invalid_or_expired_token"}
+    assert log_in(client).status_code == 200
+    with engine.connect() as conn:
+        assert all(row.password_hash is None for row in conn.execute(select(email_tokens)))
+
+
+def test_the_first_sign_ups_link_sets_the_first_password(client, outbox):
+    sign_up(client, outbox, verify=False)
+    first_link = link_token(outbox)
+    sign_up(client, outbox, password="another password", verify=False)
+    assert client.post("/auth/verify", json={"token": first_link}).status_code == 200
     assert log_in(client, password="another password").status_code == 401
     assert log_in(client).status_code == 200
 

@@ -82,17 +82,17 @@ def _email(data):
     return email if local and "." in domain and len(email) <= 254 and " " not in email else ""
 
 
-def _issue_token(conn, user_id, purpose, lifetime, now):
+def _issue_token(conn, user_id, purpose, lifetime, now, password_hash=None):
     token = secrets.token_urlsafe(32)
     conn.execute(insert(email_tokens).values(
         user_id=user_id, purpose=purpose, token_hash=_hash(token), created_at=now,
-        expires_at=now + lifetime,
+        expires_at=now + lifetime, password_hash=password_hash,
     ))
     return token
 
 
 def _consume_token(conn, token, purpose, now):
-    """Mark an emailed link used and return its user id, or None if it is not usable."""
+    """Mark an emailed link used and return its row, or None if it is not usable."""
     row = conn.execute(select(email_tokens).where(
         email_tokens.c.token_hash == _hash(token), email_tokens.c.purpose == purpose,
     )).first()
@@ -100,8 +100,8 @@ def _consume_token(conn, token, purpose, now):
         return None
     used = conn.execute(update(email_tokens).where(
         email_tokens.c.id == row.id, email_tokens.c.used_at.is_(None),
-    ).values(used_at=now))
-    return row.user_id if used.rowcount == 1 else None
+    ).values(used_at=now, password_hash=None))
+    return row if used.rowcount == 1 else None
 
 
 def create_blueprint(engine, send_email, verify_url, reset_url, *,
@@ -200,7 +200,8 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
                         email=email, password_hash=password_hash, created_at=now,
                     )).inserted_primary_key[0]
                 elif user.email_verified_at is None:
-                    user_id = user.id  # a new link; the stored password stays
+                    # A new link carrying this password; whoever proves the inbox sets it.
+                    user_id = user.id
                 else:
                     # Only the owner's inbox learns the account exists; the response does not.
                     send_email(email, "You already have an account",
@@ -208,7 +209,8 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
                                "an account. Log in, or reset your password if you forgot it.\n")
                     user_id = None
                 if user_id is not None:
-                    token = _issue_token(conn, user_id, "verify", VERIFY_LIFETIME, now)
+                    token = _issue_token(conn, user_id, "verify", VERIFY_LIFETIME, now,
+                                         password_hash)
                     # Inside the transaction: if delivery fails, the sign-up rolls back.
                     send_email(email, "Verify your email address",
                                "Open this link within 24 hours to verify your email address:\n\n"
@@ -221,12 +223,21 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
     def verify():
         token, now = _text(_json_body(), "token"), _now()
         with engine.begin() as conn:
-            user_id = _consume_token(conn, token, "verify", now)
-            if user_id is None:
+            link = _consume_token(conn, token, "verify", now)
+            if link is None:
                 return _error("invalid_or_expired_token", 400)
+            # The password is the one sent with this link's sign-up, not whichever came first, so
+            # nobody can pre-register someone else's address with their own password.
+            values = {"email_verified_at": now}
+            if link.password_hash is not None:
+                values["password_hash"] = link.password_hash
             conn.execute(update(users).where(
-                users.c.id == user_id, users.c.email_verified_at.is_(None),
-            ).values(email_verified_at=now))
+                users.c.id == link.user_id, users.c.email_verified_at.is_(None),
+            ).values(**values))
+            conn.execute(update(email_tokens).where(
+                email_tokens.c.user_id == link.user_id, email_tokens.c.purpose == "verify",
+                email_tokens.c.used_at.is_(None),
+            ).values(used_at=now, password_hash=None))  # other sign-ups' links die with this one
         return jsonify(status="verified")
 
     @bp.post("/reset-request")
@@ -257,9 +268,10 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
         # One transaction: the new password, the used link(s) and the revoked sessions commit
         # together or not at all.
         with engine.begin() as conn:
-            user_id = _consume_token(conn, token, "reset", now)
-            if user_id is None:
+            link = _consume_token(conn, token, "reset", now)
+            if link is None:
                 return _error("invalid_or_expired_token", 400)
+            user_id = link.user_id
             conn.execute(update(email_tokens).where(
                 email_tokens.c.user_id == user_id, email_tokens.c.purpose == "reset",
                 email_tokens.c.used_at.is_(None),
