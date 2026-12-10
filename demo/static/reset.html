@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>labauth demo: Choose a new password</title></head>
+<body>
+<nav><a href="/">Home</a> · <a href="/signup">Sign up</a> · <a href="/login">Log in</a></nav>
+<h1>Choose a new password</h1>
+<form id="reset">
+  <input name="token" type="hidden">
+  <label>New password <input name="password" type="password" minlength="10" required></label>
+  <button>Set new password</button>
+</form>
+<p id="result" role="status"></p>
+<script src="/static/demo.js"></script>
+<script>
+document.querySelector("[name=token]").value =
+  new URLSearchParams(location.search).get("token") || "";
+bindForm("reset", "/reset",
+         () => show("Your password is changed and every session is logged out. You can log in now."));
+</script>
+</body>
+</html>

@@ -48,7 +48,7 @@ def page():
         browser.close()
 
 
-def test_sign_up_verify_log_in_and_out_in_chromium(base_url, page):
+def test_sign_up_verify_log_in_out_and_reset_in_chromium(base_url, page):
     base, outbox = base_url
     SCREENSHOTS.mkdir(exist_ok=True)
     result = page.get_by_role("status")
@@ -56,10 +56,10 @@ def test_sign_up_verify_log_in_and_out_in_chromium(base_url, page):
     def shot(name):
         page.screenshot(path=SCREENSHOTS / f"{name}.png", full_page=True)
 
-    def log_in():
+    def log_in(password="correct horse battery"):
         page.goto(base + "/login")
         page.get_by_label("Email").fill("ada@example.com")
-        page.get_by_label("Password").fill("correct horse battery")
+        page.get_by_label("Password").fill(password)
         page.get_by_role("button", name="Log in").click()
 
     page.goto(base + "/signup")
@@ -93,3 +93,31 @@ def test_sign_up_verify_log_in_and_out_in_chromium(base_url, page):
     log_in()
     expect(result).to_have_text("Logged in as ada@example.com")
     shot("06-logged-in-again")
+
+    page.goto(base + "/login")
+    page.get_by_role("link", name="Forgot your password?").click()
+    page.get_by_label("Email").fill("ada@example.com")
+    page.get_by_role("button", name="Send reset link").click()
+    expect(result).to_have_text("If that account exists, its reset link is in the terminal.")
+    shot("07-reset-requested")
+
+    link = re.search(r"http://\S+/reset\?token=\S+", outbox[-1]).group(0)
+    page.goto(link)
+    page.get_by_label("New password").fill("a brand new secret")
+    page.get_by_role("button", name="Set new password").click()
+    expect(result).to_contain_text("Your password is changed")
+    shot("08-password-reset")
+
+    page.goto(base + "/")
+    expect(result).to_have_text("You are not logged in.")  # the reset revoked the session
+    page.goto(link)
+    page.get_by_label("New password").fill("another new secret")
+    page.get_by_role("button", name="Set new password").click()
+    expect(result).to_have_text("Error: invalid_or_expired_token")
+    shot("09-used-link-refused")
+
+    log_in()
+    expect(result).to_have_text("Error: invalid_credentials")
+    log_in("a brand new secret")
+    expect(result).to_have_text("Logged in as ada@example.com")
+    shot("10-logged-in-with-new-password")

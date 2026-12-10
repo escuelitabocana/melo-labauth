@@ -22,6 +22,13 @@ def test_the_demo_serves_its_pages_and_runs_the_flow_over_http_on_localhost(tmp_
     assert "HttpOnly" in cookie and "SameSite=Lax" in cookie and "Secure" not in cookie
     me = client.get("http://localhost:8765/auth/me")
     assert me.json["user"]["email"] == "ada@example.com"
+    client.post("/auth/reset-request", json={"email": "ada@example.com"})
+    link = re.search(r"http://localhost:8765/reset\?token=(\S+)", outbox[-1])
+    new = {"token": link.group(1), "password": "a brand new secret"}
+    assert client.post("http://localhost:8765/auth/reset", json=new).status_code == 200
+    assert client.get("http://localhost:8765/auth/me").status_code == 401
+    body["password"] = new["password"]
+    assert client.post("http://localhost:8765/auth/login", json=body).status_code == 200
 
 
 def test_the_demo_prints_emails_to_the_terminal(capsys):
