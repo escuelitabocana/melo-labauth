@@ -48,7 +48,7 @@ def page():
         browser.close()
 
 
-def test_sign_up_verify_log_in_out_and_reset_in_chromium(base_url, page):
+def test_sign_up_verify_log_in_out_reset_and_change_in_chromium(base_url, page):
     base, outbox = base_url
     SCREENSHOTS.mkdir(exist_ok=True)
     result = page.get_by_role("status")
@@ -56,11 +56,12 @@ def test_sign_up_verify_log_in_out_and_reset_in_chromium(base_url, page):
     def shot(name):
         page.screenshot(path=SCREENSHOTS / f"{name}.png", full_page=True)
 
-    def log_in(password="correct horse battery"):
+    def log_in(password="correct horse battery", page=page):
         page.goto(base + "/login")
         page.get_by_label("Email").fill("ada@example.com")
         page.get_by_label("Password").fill(password)
         page.get_by_role("button", name="Log in").click()
+        return page.get_by_role("status")
 
     page.goto(base + "/signup")
     page.get_by_label("Email").fill("ada@example.com")
@@ -84,7 +85,7 @@ def test_sign_up_verify_log_in_out_and_reset_in_chromium(base_url, page):
     assert cookie["httpOnly"] and cookie["sameSite"] == "Lax"
     shot("04-logged-in")
 
-    page.get_by_role("button", name="Log out").click()
+    page.get_by_role("button", name="Log out", exact=True).click()
     expect(result).to_have_text("You are logged out.")
     page.reload()
     expect(result).to_have_text("You are not logged in.")
@@ -121,3 +122,30 @@ def test_sign_up_verify_log_in_out_and_reset_in_chromium(base_url, page):
     log_in("a brand new secret")
     expect(result).to_have_text("Logged in as ada@example.com")
     shot("10-logged-in-with-new-password")
+
+    other = page.context.browser.new_context().new_page()  # a second device
+    expect(log_in("a brand new secret", other)).to_have_text("Logged in as ada@example.com")
+    page.goto(base + "/")
+    page.get_by_label("Current password").fill("wrong password")
+    page.get_by_label("New password").fill("the changed secret")
+    page.get_by_role("button", name="Change password").click()
+    expect(result).to_have_text("Error: wrong_password")
+    shot("11-change-refused-with-wrong-password")
+
+    page.get_by_label("Current password").fill("a brand new secret")
+    page.get_by_role("button", name="Change password").click()
+    expect(result).to_have_text("Your password is changed and your other devices are logged out.")
+    shot("12-password-changed")
+    page.reload()
+    expect(result).to_have_text("Logged in as ada@example.com")  # this session stays
+    other.goto(base + "/")
+    expect(other.get_by_role("status")).to_have_text("You are not logged in.")
+
+    expect(log_in("the changed secret", other)).to_have_text("Logged in as ada@example.com")
+    page.get_by_role("button", name="Log out other devices").click()
+    expect(result).to_have_text("Your other devices are logged out.")
+    shot("13-other-devices-logged-out")
+    page.reload()
+    expect(result).to_have_text("Logged in as ada@example.com")
+    other.reload()
+    expect(other.get_by_role("status")).to_have_text("You are not logged in.")

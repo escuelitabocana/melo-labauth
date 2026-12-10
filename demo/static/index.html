@@ -4,20 +4,36 @@
 <body>
 <nav><a href="/">Home</a> · <a href="/signup">Sign up</a> · <a href="/login">Log in</a></nav>
 <h1>Who am I</h1>
-<button id="logout" hidden>Log out</button>
+<div id="account" hidden>
+  <button id="logout">Log out</button>
+  <button id="logout-others">Log out other devices</button>
+  <h2>Change password</h2>
+  <form id="password">
+    <label>Current password <input name="current_password" type="password" required></label>
+    <label>New password <input name="new_password" type="password" minlength="10" required></label>
+    <button>Change password</button>
+  </form>
+</div>
 <p id="result" role="status"></p>
 <script src="/static/demo.js"></script>
 <script>
 api("/me").then(({ ok, data }) => {
   if (!ok) return show("You are not logged in.");
   show("Logged in as " + data.user.email);
-  const button = document.getElementById("logout");
-  button.hidden = false;
-  button.onclick = async () => {
-    const result = await api("/logout", null, { "X-CSRF-Token": data.csrf_token });
-    button.hidden = result.ok;
+  const account = document.getElementById("account");
+  const csrf = { "X-CSRF-Token": data.csrf_token };
+  account.hidden = false;
+  document.getElementById("logout").onclick = async () => {
+    const result = await api("/logout", null, { ...csrf });
+    account.hidden = result.ok;
     show(result.ok ? "You are logged out." : "Error: " + result.data.error);
   };
+  document.getElementById("logout-others").onclick = async () => {
+    const result = await api("/logout-others", null, { ...csrf });
+    show(result.ok ? "Your other devices are logged out." : "Error: " + result.data.error);
+  };
+  bindForm("password", "/password",
+           () => show("Your password is changed and your other devices are logged out."), csrf);
 });
 </script>
 </body>

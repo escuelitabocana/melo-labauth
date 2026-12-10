@@ -28,7 +28,13 @@ def test_the_demo_serves_its_pages_and_runs_the_flow_over_http_on_localhost(tmp_
     assert client.post("http://localhost:8765/auth/reset", json=new).status_code == 200
     assert client.get("http://localhost:8765/auth/me").status_code == 401
     body["password"] = new["password"]
-    assert client.post("http://localhost:8765/auth/login", json=body).status_code == 200
+    login = client.post("http://localhost:8765/auth/login", json=body)
+    csrf = {"X-CSRF-Token": login.json["csrf_token"]}
+    change = {"current_password": body["password"], "new_password": "the changed secret"}
+    assert client.post("http://localhost:8765/auth/password", json=change,
+                       headers=csrf).status_code == 200
+    assert client.post("http://localhost:8765/auth/logout-others", headers=csrf).status_code == 200
+    assert client.get("http://localhost:8765/auth/me").status_code == 200
 
 
 def test_the_demo_prints_emails_to_the_terminal(capsys):
