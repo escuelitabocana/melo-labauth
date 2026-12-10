@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>labauth demo: Forgot your password</title></head>
+<body>
+<nav><a href="/">Home</a> · <a href="/signup">Sign up</a> · <a href="/login">Log in</a></nav>
+<h1>Forgot your password</h1>
+<form id="forgot">
+  <label>Email <input name="email" type="email" required></label>
+  <button>Send reset link</button>
+</form>
+<p id="result" role="status"></p>
+<script src="/static/demo.js"></script>
+<script>
+bindForm("forgot", "/reset-request",
+         () => show("If that account exists, its reset link is in the terminal."));
+</script>
+</body>
+</html>

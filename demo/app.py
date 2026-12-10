@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 from melo_labauth import create_blueprint, metadata
 
 PAGES = {"/": "index.html", "/signup": "signup.html", "/verify": "verify.html",
-         "/login": "login.html"}
+         "/login": "login.html", "/forgot": "forgot.html", "/reset": "reset.html"}
 
 
 def print_email(to, subject, text):
@@ -22,7 +22,7 @@ def create_app(engine, send_email, base_url):
     metadata.create_all(engine)  # a host app would run its own migration instead
     app = Flask(__name__)
     app.register_blueprint(create_blueprint(
-        engine, send_email, base_url + "/verify?token={token}",
+        engine, send_email, base_url + "/verify?token={token}", base_url + "/reset?token={token}",
         insecure_localhost_cookies=True,  # plain HTTP on localhost only
     ), url_prefix="/auth")
     for path, page in PAGES.items():

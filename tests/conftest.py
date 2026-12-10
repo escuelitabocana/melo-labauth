@@ -27,7 +27,7 @@ def make_app(engine, outbox):
         app = Flask(__name__)
         send_email = send_email or (lambda to, subject, text: outbox.append((to, text)))
         bp = create_blueprint(engine, send_email, "https://app.test/verify?token={token}",
-                              **options)
+                              "https://app.test/reset?token={token}", **options)
         app.register_blueprint(bp, url_prefix="/auth")
         return app
     return make

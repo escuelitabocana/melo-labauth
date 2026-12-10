@@ -1,4 +1,5 @@
-"""The JSON blueprint: sign-up, email verification, login, logout and current-user lookup.
+"""The JSON blueprint: sign-up, email verification, login, logout, current-user lookup and
+password reset by emailed link.
 
 Nothing here logs: passwords, tokens, links and addresses must never reach a log.
 """
@@ -21,6 +22,7 @@ CSRF_HEADER = "X-CSRF-Token"
 SESSION_LIFETIME = timedelta(days=30)
 SESSION_RENEW_AFTER = timedelta(days=1)
 VERIFY_LIFETIME = timedelta(hours=24)
+RESET_LIFETIME = timedelta(hours=1)
 MIN_PASSWORD_LENGTH = 10
 MAX_PASSWORD_LENGTH = 1024
 LOCALHOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -70,16 +72,40 @@ def _email(data):
     return email if local and "." in domain and len(email) <= 254 and " " not in email else ""
 
 
-def create_blueprint(engine, send_email, verify_url, *, insecure_localhost_cookies=False,
-                     name="labauth"):
+def _issue_token(conn, user_id, purpose, lifetime, now):
+    token = secrets.token_urlsafe(32)
+    conn.execute(insert(email_tokens).values(
+        user_id=user_id, purpose=purpose, token_hash=_hash(token), created_at=now,
+        expires_at=now + lifetime,
+    ))
+    return token
+
+
+def _consume_token(conn, token, purpose, now):
+    """Mark an emailed link used and return its user id, or None if it is not usable."""
+    row = conn.execute(select(email_tokens).where(
+        email_tokens.c.token_hash == _hash(token), email_tokens.c.purpose == purpose,
+    )).first()
+    if not token or row is None or row.used_at is not None or row.expires_at <= now:
+        return None
+    used = conn.execute(update(email_tokens).where(
+        email_tokens.c.id == row.id, email_tokens.c.used_at.is_(None),
+    ).values(used_at=now))
+    return row.user_id if used.rowcount == 1 else None
+
+
+def create_blueprint(engine, send_email, verify_url, reset_url, *,
+                     insecure_localhost_cookies=False, name="labauth"):
     """Build the blueprint.
 
-    `send_email(to, subject, text)` is the host's delivery function. `verify_url` is the
-    page that receives the link, with a `{token}` placeholder. `insecure_localhost_cookies`
-    drops the Secure cookie flag only for requests addressed to localhost (local demo only).
+    `send_email(to, subject, text)` is the host's delivery function. `verify_url` and
+    `reset_url` are the pages that receive the emailed links, each with a `{token}`
+    placeholder. `insecure_localhost_cookies` drops the Secure cookie flag only for requests
+    addressed to localhost (local demo only).
     """
-    if "{token}" not in verify_url:
-        raise ValueError("verify_url needs a {token} placeholder")
+    for url in (verify_url, reset_url):
+        if "{token}" not in url:
+            raise ValueError("verify_url and reset_url need a {token} placeholder")
     bp = Blueprint(name, __name__)
 
     def cookie_secure():
@@ -89,6 +115,10 @@ def create_blueprint(engine, send_email, verify_url, *, insecure_localhost_cooki
     def set_session_cookie(response, token):
         response.set_cookie(SESSION_COOKIE, token, max_age=int(SESSION_LIFETIME.total_seconds()),
                             httponly=True, secure=cookie_secure(), samesite="Lax", path="/")
+
+    def delete_session_cookie(response):
+        response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=cookie_secure(),
+                               samesite="Lax")
 
     def current_session(conn):
         token = request.cookies.get(SESSION_COOKIE)
@@ -113,16 +143,13 @@ def create_blueprint(engine, send_email, verify_url, *, insecure_localhost_cooki
             return _error("invalid_email", 400)
         if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
             return _error("password_length", 400)
-        now, token = _now(), secrets.token_urlsafe(32)
+        now = _now()
         try:
             with engine.begin() as conn:
                 user_id = conn.execute(insert(users).values(
                     email=email, password_hash=_hash_password(password), created_at=now,
                 )).inserted_primary_key[0]
-                conn.execute(insert(email_tokens).values(
-                    user_id=user_id, purpose="verify", token_hash=_hash(token), created_at=now,
-                    expires_at=now + VERIFY_LIFETIME,
-                ))
+                token = _issue_token(conn, user_id, "verify", VERIFY_LIFETIME, now)
                 # Inside the transaction: if delivery fails, the sign-up rolls back.
                 send_email(email, "Verify your email address",
                            "Open this link within 24 hours to verify your email address:\n\n"
@@ -135,20 +162,53 @@ def create_blueprint(engine, send_email, verify_url, *, insecure_localhost_cooki
     def verify():
         token, now = _text(_json_body(), "token"), _now()
         with engine.begin() as conn:
-            row = conn.execute(select(email_tokens).where(
-                email_tokens.c.token_hash == _hash(token), email_tokens.c.purpose == "verify",
-            )).first()
-            if not token or row is None or row.used_at is not None or row.expires_at <= now:
-                return _error("invalid_or_expired_token", 400)
-            used = conn.execute(update(email_tokens).where(
-                email_tokens.c.id == row.id, email_tokens.c.used_at.is_(None),
-            ).values(used_at=now))
-            if used.rowcount != 1:
+            user_id = _consume_token(conn, token, "verify", now)
+            if user_id is None:
                 return _error("invalid_or_expired_token", 400)
             conn.execute(update(users).where(
-                users.c.id == row.user_id, users.c.email_verified_at.is_(None),
+                users.c.id == user_id, users.c.email_verified_at.is_(None),
             ).values(email_verified_at=now))
         return jsonify(status="verified")
+
+    @bp.post("/reset-request")
+    def reset_request():
+        email = _email(_json_body())
+        if not email:
+            return _error("invalid_email", 400)
+        with engine.begin() as conn:
+            user = conn.execute(select(users.c.id).where(users.c.email == email)).first()
+            if user is not None:
+                token = _issue_token(conn, user.id, "reset", RESET_LIFETIME, _now())
+                # Inside the transaction: if delivery fails, the link is not stored.
+                send_email(email, "Reset your password",
+                           "Open this link within 1 hour to choose a new password:\n\n"
+                           + reset_url.format(token=token) + "\n")
+        # The same answer whether or not the account exists.
+        return jsonify(status="reset_sent"), 202
+
+    @bp.post("/reset")
+    def reset():
+        data = _json_body()
+        token, password = _text(data, "token"), _text(data, "password")
+        if not MIN_PASSWORD_LENGTH <= len(password) <= MAX_PASSWORD_LENGTH:
+            return _error("password_length", 400)
+        password_hash, now = _hash_password(password), _now()
+        # One transaction: the new password, the used link(s) and the revoked sessions commit
+        # together or not at all.
+        with engine.begin() as conn:
+            user_id = _consume_token(conn, token, "reset", now)
+            if user_id is None:
+                return _error("invalid_or_expired_token", 400)
+            conn.execute(update(email_tokens).where(
+                email_tokens.c.user_id == user_id, email_tokens.c.purpose == "reset",
+                email_tokens.c.used_at.is_(None),
+            ).values(used_at=now))  # older reset links die with this one
+            conn.execute(update(users).where(users.c.id == user_id)
+                         .values(password_hash=password_hash))
+            conn.execute(delete(sessions).where(sessions.c.user_id == user_id))
+        response = jsonify(status="password_reset")
+        delete_session_cookie(response)
+        return response
 
     @bp.post("/login")
     def login():
@@ -183,8 +243,7 @@ def create_blueprint(engine, send_email, verify_url, *, insecure_localhost_cooki
                 return _error("csrf_failed", 403)
             conn.execute(delete(sessions).where(sessions.c.id == row.id))
         response = jsonify(status="logged_out")
-        response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, secure=cookie_secure(),
-                               samesite="Lax")
+        delete_session_cookie(response)
         return response
 
     @bp.get("/me")
