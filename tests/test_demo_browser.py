@@ -1,0 +1,95 @@
+"""Chromium clicks through the localhost demo and saves screenshots to screenshots/.
+
+Run it with scripts/e2e.sh. Without Playwright installed (as in CI) it is skipped.
+"""
+import os
+import re
+import threading
+from pathlib import Path
+
+import pytest
+from sqlalchemy import create_engine
+from werkzeug.serving import make_server
+
+from demo.app import create_app
+
+REQUIRED = os.environ.get("LABAUTH_E2E") == "1"
+SCREENSHOTS = Path(__file__).resolve().parents[1] / "screenshots"
+try:
+    from playwright.sync_api import Error, expect, sync_playwright
+except ImportError:
+    if REQUIRED:
+        raise
+    pytest.skip("Playwright is not installed; scripts/e2e.sh runs this", allow_module_level=True)
+
+
+@pytest.fixture
+def base_url(tmp_path):
+    outbox = []
+    server = make_server("127.0.0.1", 0, None)
+    base = f"http://localhost:{server.server_port}"
+    server.app = create_app(create_engine(f"sqlite:///{tmp_path / 'demo.sqlite3'}"),
+                            lambda to, subject, text: outbox.append(text), base)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield base, outbox
+    server.shutdown()
+
+
+@pytest.fixture
+def page():
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch()
+        except Error:
+            if REQUIRED:
+                raise
+            pytest.skip("Chromium is not installed; scripts/e2e.sh installs it")
+        yield browser.new_page()
+        browser.close()
+
+
+def test_sign_up_verify_log_in_and_out_in_chromium(base_url, page):
+    base, outbox = base_url
+    SCREENSHOTS.mkdir(exist_ok=True)
+    result = page.get_by_role("status")
+
+    def shot(name):
+        page.screenshot(path=SCREENSHOTS / f"{name}.png", full_page=True)
+
+    def log_in():
+        page.goto(base + "/login")
+        page.get_by_label("Email").fill("ada@example.com")
+        page.get_by_label("Password").fill("correct horse battery")
+        page.get_by_role("button", name="Log in").click()
+
+    page.goto(base + "/signup")
+    page.get_by_label("Email").fill("ada@example.com")
+    page.get_by_label("Password").fill("correct horse battery")
+    page.get_by_role("button", name="Sign up").click()
+    expect(result).to_have_text("Check the terminal for your verification link.")
+    shot("01-signed-up")
+
+    log_in()
+    expect(result).to_have_text("Error: email_not_verified")
+    shot("02-login-refused-before-verification")
+
+    page.goto(re.search(r"http://\S+", outbox[-1]).group(0))
+    page.get_by_role("button", name="Verify my email").click()
+    expect(result).to_have_text("Your email is verified. You can log in now.")
+    shot("03-verified")
+
+    log_in()
+    expect(result).to_have_text("Logged in as ada@example.com")
+    cookie = next(c for c in page.context.cookies() if c["name"] == "labauth_session")
+    assert cookie["httpOnly"] and cookie["sameSite"] == "Lax"
+    shot("04-logged-in")
+
+    page.get_by_role("button", name="Log out").click()
+    expect(result).to_have_text("You are logged out.")
+    page.reload()
+    expect(result).to_have_text("You are not logged in.")
+    shot("05-logged-out")
+
+    log_in()
+    expect(result).to_have_text("Logged in as ada@example.com")
+    shot("06-logged-in-again")
