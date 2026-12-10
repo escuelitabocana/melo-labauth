@@ -1,6 +1,6 @@
 [project]
 name = "melo-labauth"
-version = "0.1.0"
+version = "0.2.0"
 description = "Shared sign-up, login and account auth for the lab's Flask apps"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -46,10 +46,41 @@ def test_a_ten_character_password_is_enough(client, outbox):
     assert log_in(client, password="0123456789").status_code == 200
 
 
-def test_sign_up_refuses_a_taken_email(client, outbox):
+def test_sign_up_of_a_taken_email_keeps_the_account_and_tells_only_its_inbox(client, outbox):
     sign_up(client, outbox)
-    response = client.post("/auth/signup", json={"email": "ADA@example.com", "password": PASSWORD})
-    assert response.status_code == 409 and len(outbox) == 1
+    response = client.post("/auth/signup", json={"email": "ADA@example.com",
+                                                 "password": "an attacker's password"})
+    assert response.status_code == 201 and len(outbox) == 2
+    assert outbox[-1][0] == "ada@example.com" and "already has an account" in outbox[-1][1]
+    assert "token=" not in outbox[-1][1]
+    assert log_in(client).status_code == 200
+    assert log_in(client, password="an attacker's password").status_code == 401
+
+
+def test_signing_up_again_before_verifying_sends_a_link_that_sets_the_new_password(
+        client, outbox, engine):
+    # An attacker pre-registers the victim's address; the victim signs up and verifies.
+    sign_up(client, outbox, password="an attacker's password", verify=False)
+    attackers_link = link_token(outbox)
+    sign_up(client, outbox, email="ADA@example.com", verify=False)
+    assert client.post("/auth/verify", json={"token": link_token(outbox)}).status_code == 200
+    assert log_in(client, password="an attacker's password").status_code == 401
+    assert log_in(client).status_code == 200
+    # The earlier sign-up's link is dead and cannot swap the password back.
+    response = client.post("/auth/verify", json={"token": attackers_link})
+    assert response.status_code == 400 and response.json == {"error": "invalid_or_expired_token"}
+    assert log_in(client).status_code == 200
+    with engine.connect() as conn:
+        assert all(row.password_hash is None for row in conn.execute(select(email_tokens)))
+
+
+def test_the_first_sign_ups_link_sets_the_first_password(client, outbox):
+    sign_up(client, outbox, verify=False)
+    first_link = link_token(outbox)
+    sign_up(client, outbox, password="another password", verify=False)
+    assert client.post("/auth/verify", json={"token": first_link}).status_code == 200
+    assert log_in(client, password="another password").status_code == 401
+    assert log_in(client).status_code == 200
 
 
 def test_a_failed_delivery_rolls_the_sign_up_back(make_app, engine):
