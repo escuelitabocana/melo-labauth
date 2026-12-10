@@ -1,5 +1,5 @@
-"""The JSON blueprint: sign-up, email verification, login, logout, current-user lookup and
-password reset by emailed link.
+"""The JSON blueprint: sign-up, email verification, login, logout, current-user lookup,
+password reset by emailed link, password change and logging out other devices.
 
 Nothing here logs: passwords, tokens, links and addresses must never reach a log.
 """
@@ -132,6 +132,19 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
         ).first()
         return (row, token) if row else (None, None)
 
+    def authenticated(conn):
+        """The current session, after checking its CSRF token; otherwise abort with 401/403."""
+        row, token = current_session(conn)
+        if row is None:
+            abort(make_response(*_error("not_authenticated", 401)))
+        if not hmac.compare_digest(request.headers.get(CSRF_HEADER, ""), _csrf_token(token)):
+            abort(make_response(*_error("csrf_failed", 403)))
+        return row
+
+    def revoke_other_sessions(conn, row):
+        conn.execute(delete(sessions).where(sessions.c.user_id == row.user_id,
+                                            sessions.c.id != row.id))
+
     def user_payload(row, token):
         return {"user": {"id": row.user_id, "email": row.email}, "csrf_token": _csrf_token(token)}
 
@@ -236,15 +249,36 @@ def create_blueprint(engine, send_email, verify_url, reset_url, *,
     @bp.post("/logout")
     def logout():
         with engine.begin() as conn:
-            row, token = current_session(conn)
-            if row is None:
-                return _error("not_authenticated", 401)
-            if not hmac.compare_digest(request.headers.get(CSRF_HEADER, ""), _csrf_token(token)):
-                return _error("csrf_failed", 403)
+            row = authenticated(conn)
             conn.execute(delete(sessions).where(sessions.c.id == row.id))
         response = jsonify(status="logged_out")
         delete_session_cookie(response)
         return response
+
+    @bp.post("/logout-others")
+    def logout_others():
+        with engine.begin() as conn:
+            revoke_other_sessions(conn, authenticated(conn))
+        return jsonify(status="other_sessions_logged_out")
+
+    @bp.post("/password")
+    def change_password():
+        # One transaction: the new password and the revoked sessions commit together or not at
+        # all. The current session stays.
+        with engine.begin() as conn:
+            row = authenticated(conn)
+            data = _json_body()
+            current, new = _text(data, "current_password"), _text(data, "new_password")
+            if not MIN_PASSWORD_LENGTH <= len(new) <= MAX_PASSWORD_LENGTH:
+                return _error("password_length", 400)
+            stored = conn.execute(select(users.c.password_hash)
+                                  .where(users.c.id == row.user_id)).scalar_one()
+            if not check_password_hash(stored, current):
+                return _error("wrong_password", 403)
+            conn.execute(update(users).where(users.c.id == row.user_id)
+                         .values(password_hash=_hash_password(new)))
+            revoke_other_sessions(conn, row)
+        return jsonify(status="password_changed")
 
     @bp.get("/me")
     def me():

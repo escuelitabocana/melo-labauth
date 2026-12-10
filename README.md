@@ -3,7 +3,7 @@
 Shared sign-up, login and account auth for the lab's Flask apps, on SQLAlchemy.
 
 Status: being built (see `ROADMAP.md`). The slices so far (sign-up, email verification, login,
-logout, current user, forgotten-password reset) are **for the local demo only, not production or
+logout, current user, forgotten-password reset, password change, logging out other devices) are **for the local demo only, not production or
 release**: rate limits and responses that hide whether an account exists arrive in a later slice.
 
 ## Install
@@ -52,12 +52,16 @@ POST bodies must be JSON (`Content-Type: application/json`). Errors are `{"error
 | `POST /reset {token, password}` | 200, sets the new password, revokes every session and clears the cookie | 400 `password_length` (10–1024 chars; the link stays usable), `invalid_or_expired_token` (unknown, used, superseded, or older than 1 hour) |
 | `GET /me` | 200 `{user, csrf_token}` | 401 `not_authenticated` |
 | `POST /logout` with header `X-CSRF-Token` | 200, deletes the session | 401 `not_authenticated`; 403 `csrf_failed` |
+| `POST /logout-others` with header `X-CSRF-Token` | 200, deletes the user's other sessions; this one stays | 401 `not_authenticated`; 403 `csrf_failed` |
+| `POST /password {current_password, new_password}` with header `X-CSRF-Token` | 200, sets the new password and deletes the user's other sessions; this one stays | 401 `not_authenticated`; 403 `csrf_failed`, `wrong_password`; 400 `password_length` (10–1024 chars) |
 
 Passwords are hashed with Werkzeug scrypt. Sessions are stored in the database as hashes of the
 browser token, last 30 days and renew while used (`/me` renews after a day), so they survive
 restarts. Verification and reset links are random, single-use and stored only as hashes; using a
 reset link also voids the user's older ones. A reset writes the new password, uses up the link and
-deletes every session of the user in one transaction, so a failure changes nothing.
+deletes every session of the user in one transaction, so a failure changes nothing. A password
+change likewise writes the new password and deletes the user's other sessions in one transaction;
+a refused or failed change leaves both as they were.
 Cookie-authenticated state changes need the `csrf_token` in the `X-CSRF-Token` header; the reset
 endpoints use no cookie (the emailed token is the credential), and the JSON-only bodies keep
 cross-site forms out.
@@ -66,6 +70,7 @@ cross-site forms out.
 
 ```
 scripts/demo.sh   # http://localhost:8765/signup; verification and reset links print here
+                  # the home page changes the password and logs out other devices
 scripts/e2e.sh    # Chromium clicks through the demo; screenshots land in screenshots/
 ```
 

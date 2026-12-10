@@ -13,10 +13,11 @@ function show(text) {
   document.getElementById("result").textContent = text;
 }
 
-function bindForm(id, path, done) {
+function bindForm(id, path, done, headers = {}) {
   document.getElementById(id).addEventListener("submit", async (event) => {
     event.preventDefault();
-    const { ok, data } = await api(path, Object.fromEntries(new FormData(event.target)));
+    const body = Object.fromEntries(new FormData(event.target));
+    const { ok, data } = await api(path, body, { ...headers });
     ok ? done(data) : show("Error: " + data.error);
   });
 }
