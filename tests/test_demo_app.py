@@ -1,0 +1,29 @@
+import re
+
+from sqlalchemy import create_engine
+
+from demo.app import PAGES, create_app, print_email
+
+
+def test_the_demo_serves_its_pages_and_runs_the_flow_over_http_on_localhost(tmp_path):
+    outbox = []
+    app = create_app(create_engine(f"sqlite:///{tmp_path / 'demo.sqlite3'}"),
+                     lambda to, subject, text: outbox.append(text), "http://localhost:8765")
+    client = app.test_client()
+    for path in PAGES:
+        assert client.get(path).status_code == 200
+    assert client.get("/static/demo.js").status_code == 200
+    body = {"email": "ada@example.com", "password": "correct horse battery"}
+    assert client.post("/auth/signup", json=body).status_code == 201
+    link = re.search(r"http://localhost:8765/verify\?token=(\S+)", outbox[0])
+    assert client.post("/auth/verify", json={"token": link.group(1)}).status_code == 200
+    login = client.post("http://localhost:8765/auth/login", json=body)
+    cookie = login.headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and "SameSite=Lax" in cookie and "Secure" not in cookie
+    me = client.get("http://localhost:8765/auth/me")
+    assert me.json["user"]["email"] == "ada@example.com"
+
+
+def test_the_demo_prints_emails_to_the_terminal(capsys):
+    print_email("ada@example.com", "Verify", "http://localhost/verify?token=abc\n")
+    assert "token=abc" in capsys.readouterr().err

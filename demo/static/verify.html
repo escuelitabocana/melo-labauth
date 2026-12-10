@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>labauth demo: Verify your email</title></head>
+<body>
+<nav><a href="/">Home</a> · <a href="/signup">Sign up</a> · <a href="/login">Log in</a></nav>
+<h1>Verify your email</h1>
+<button id="verify">Verify my email</button>
+<p id="result" role="status"></p>
+<script src="/static/demo.js"></script>
+<script>
+document.getElementById("verify").onclick = async () => {
+  const token = new URLSearchParams(location.search).get("token") || "";
+  const { ok, data } = await api("/verify", { token });
+  show(ok ? "Your email is verified. You can log in now." : "Error: " + data.error);
+};
+</script>
+</body>
+</html>

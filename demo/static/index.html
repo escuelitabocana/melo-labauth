@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>labauth demo: Who am I</title></head>
+<body>
+<nav><a href="/">Home</a> · <a href="/signup">Sign up</a> · <a href="/login">Log in</a></nav>
+<h1>Who am I</h1>
+<button id="logout" hidden>Log out</button>
+<p id="result" role="status"></p>
+<script src="/static/demo.js"></script>
+<script>
+api("/me").then(({ ok, data }) => {
+  if (!ok) return show("You are not logged in.");
+  show("Logged in as " + data.user.email);
+  const button = document.getElementById("logout");
+  button.hidden = false;
+  button.onclick = async () => {
+    const result = await api("/logout", null, { "X-CSRF-Token": data.csrf_token });
+    button.hidden = result.ok;
+    show(result.ok ? "You are logged out." : "Error: " + result.data.error);
+  };
+});
+</script>
+</body>
+</html>

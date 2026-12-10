@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>labauth demo: Sign up</title></head>
+<body>
+<nav><a href="/">Home</a> · <a href="/signup">Sign up</a> · <a href="/login">Log in</a></nav>
+<h1>Sign up</h1>
+<form id="signup">
+  <label>Email <input name="email" type="email" required></label>
+  <label>Password <input name="password" type="password" minlength="10" required></label>
+  <button>Sign up</button>
+</form>
+<p id="result" role="status"></p>
+<script src="/static/demo.js"></script>
+<script>
+bindForm("signup", "/signup", () => show("Check the terminal for your verification link."));
+</script>
+</body>
+</html>
